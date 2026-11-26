@@ -2753,7 +2753,7 @@ const words={
     const groups=await Promise.allSettled(categories.map(cat=>bareroamDirectOSM(dest,cat)));
     if(dest!==document.getElementById('destination').value){brInvalidatePlanCity();return;}
     if(token!==window.bareroamPlanToken)return;
-    const seen=new Set(), places=[];
+    const seen=new Map(), places=[];
     groups.forEach((result,idx)=>{
       if(result.status!=='fulfilled')return;
       for(const item of result.value){
@@ -2761,8 +2761,8 @@ const words={
         const lat=item.lat??item.center?.lat,lon=item.lon??item.center?.lon;
         if(!name||!Number.isFinite(lat)||!Number.isFinite(lon))continue;
         const key=name.toLocaleLowerCase()+'|'+lat.toFixed(4)+'|'+lon.toFixed(4);
-        if(seen.has(key))continue;seen.add(key);
-        places.push({name,lat,lon,category:categories[idx],detail:tags['addr:street']||tags.cuisine||'',tags});
+        if(seen.has(key)){const existing=seen.get(key);existing.sourceCategories.add(categories[idx]);if(categories[idx]==='museums'&&tags.tourism&&!existing.tags.tourism)existing.tags={...existing.tags,tourism:tags.tourism};continue;}
+         const place={name,lat,lon,category:categories[idx],sourceCategories:new Set([categories[idx]]),detail:tags['addr:street']||tags.cuisine||'',tags};seen.set(key,place);places.push(place);
       }
     });
     if(!places.length){status.textContent=groups.some(g=>g.status==='rejected')?w[1]:w[2];const retry=document.createElement('button');retry.type='button';retry.className='secondary';retry.textContent=w[6];retry.onclick=()=>renderPlan();status.append(document.createElement('p'),retry);return;}
@@ -2789,27 +2789,36 @@ const words={
       // values need a full OSM opening-hours parser and are NOT asserted open.
       return true;
     };
-    const isCulture=p=>['museum','gallery','artwork'].includes((p.tags.tourism||'').toLowerCase())||Boolean(p.tags.historic&&p.tags.historic!=='no');
+    const isCulture=p=>{
+       const tourism=String(p.tags.tourism||'').toLowerCase();
+       if(['theme_park','zoo','aquarium'].includes(tourism)||/\btheme park\b|\bamusement park\b|\blunapark\b/iu.test(p.name))return false;
+       if(['museum','gallery','artwork'].includes(tourism))return true;
+       // The dedicated museums query supplies category evidence when the map adapter omits tags.
+       if(!tourism&&p.sourceCategories.has('museums')&&venueKind(p)==='day')return true;
+       return Boolean(p.tags.historic&&p.tags.historic!=='no');
+     };
     const cultureWanted=selectedInterests.has('culture');
     let culturePending=cultureWanted&&places.some(isCulture);
-    if(cultureWanted&&!culturePending){const note=document.createElement('p');note.textContent=lang==='tr'?'Uygun kültür durağı bulunamadı; kültür araması sonuç vermemiş olabilir.':'No suitable culture stop was found; the culture search may have returned no results.';root.append(note);}
     const pool=[...places],days=[];
     for(let day=0;day<count;day++){
       const items=[];
       for(const slot of slots){
         let candidates=pool.filter(p=>suitable(p,slot));
-        if(culturePending&&hourOf(slot)<12){const cultural=candidates.filter(isCulture);if(cultural.length)candidates=cultural;}
+        if(culturePending&&hourOf(slot)<18){const cultural=candidates.filter(isCulture);if(cultural.length)candidates=cultural;}
         if(!candidates.length)continue;
         const previous=items.at(-1);
         // Favor nearby places; prefer meal stops around lunch/dinner.
         const rank=p=>(previous?distance(previous,p):distance(p,cityCentres[dest]||p))*1.0+
           (hourOf(slot)>=12&&hourOf(slot)<=14&&venueKind(p)==='meal'?-0.5:0);
         candidates.sort((a,b)=>rank(a)-rank(b));
-        const chosen=candidates[0];if(isCulture(chosen))culturePending=false;items.push({...chosen,slot});pool.splice(pool.indexOf(chosen),1);
+        const chosen=candidates[0];if(hourOf(slot)<18&&isCulture(chosen))culturePending=false;items.push({...chosen,slot});pool.splice(pool.indexOf(chosen),1);
       }
       days.push(items);
-    }
-    for(let day=0;day<count;day++){
+     }
+     if(cultureWanted&&!days.some(items=>items.some(p=>hourOf(p.slot)<18&&isCulture(p)))){
+       const note=document.createElement('p');note.textContent=lang==='tr'?'Uygun gündüz kültür durağı plana eklenemedi.':'No suitable culture stop was included in the daytime itinerary.';root.append(note);
+     }
+     for(let day=0;day<count;day++){
       const date=dates?new Date(dates.start):null;if(date)date.setDate(date.getDate()+day);
       const card=document.createElement('article');card.className='day';
       const label=document.createElement('div');label.className='day-label';label.textContent=w[3]+' '+(day+1)+(date?' · '+formatDateObject(date):'');
@@ -3758,6 +3767,8 @@ async function askTravelCompanion(payload, waiting){
 }
 
 // Map-backed suggestions for common category requests, including conversational follow-ups.
+const brGroundedShown=new Map();
+function brGroundedAlternative(query){return /\b(?:another|more|other|different|alternative|additional)\b|başka|alternatif|bir tane daha|daha fazla|farklı/iu.test(String(query));}
 function brGroundedPlaceCategory(query){
  const q=String(query).trim();
  if(!q||q.startsWith('__'))return null;
@@ -3768,16 +3779,17 @@ function brGroundedPlaceCategory(query){
  if(/^(?:why|how much|how long|how many|when|what time|what is|what are|neden|ne zaman|kaç|ne kadar)/iu.test(q))return null;
  const request=/\b(?:find|show|search|list|locate|recommend|suggest|where|nearby|near|closest|nearest|which|any|looking for|is there|are there|can you|could you|best)\b|öner|tavsiye|yakın|nerede|bul|var mı|hangisi|hangi|göster|ara\b/iu;
  const categoryOnly=/^(?:museums?|müzeler|müze|museos?|musées?|museen|caf[eé]s?|kafeler|kafe|restaurants?|restoranlar|restoran|parks?|parklar)\b/iu;
- return request.test(q)||categoryOnly.test(q)?matches[0][0]:null;
+ return request.test(q)||categoryOnly.test(q)||brGroundedAlternative(q)?matches[0][0]:null;
 }
-function brMapGroundedResults(places,c){
+function brMapGroundedResults(places,c,excluded=new Set()){
  const centre=cityCentres[c];if(!centre||!Array.isArray(places))return [];
  const seen=new Set();return places.filter(p=>{
   if(!p||typeof p.name!=='string'||!p.name.trim()||/^unnamed\b/i.test(p.name)||p.lat==null||p.lon==null)return false;
   const lat=Number(p.lat),lon=Number(p.lon);if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180)return false;
   const dy=(lat-centre.lat)*111,dx=(lon-centre.lon)*111*Math.cos(centre.lat*Math.PI/180);
   if(Math.hypot(dx,dy)>5)return false;
-  const key=p.name.trim().toLocaleLowerCase()+'|'+lat.toFixed(4)+'|'+lon.toFixed(4);if(seen.has(key))return false;seen.add(key);return true;
+  const nameKey=p.name.trim().normalize('NFKC').toLocaleLowerCase();if(excluded.has(nameKey))return false;
+  const key=nameKey+'|'+lat.toFixed(4)+'|'+lon.toFixed(4);if(seen.has(key))return false;seen.add(key);return true;
  }).slice(0,8);
 }
 async function brGroundedPlaceSearch(query,category){
@@ -3788,18 +3800,21 @@ async function brGroundedPlaceSearch(query,category){
  if(chatSearchBusy){bubble(tr?'Mevcut aramanın bitmesini bekle.':'Please wait for the current search to finish.');return;}
  chatSearchBusy=true;const send=$('br-chat-send');send.disabled=true;
  conversation.city=c;conversation.category=category;conversation.places=[];brLastAskAnswer='';
+ const shownKey=c+'|'+category,shown=brGroundedShown.get(shownKey)||new Set();
+ const alternative=brGroundedAlternative(query)&&shown.size>0;
  const msg=bubble(tr?'Harita kayıtları aranıyor…':'Looking up mapped places…');
  try{
   const result=await window.bareroamAssistantFindPlaces?.(c,category,{singleRequest:true});
-  const found=brMapGroundedResults(result?.places,c);
+  const found=brMapGroundedResults(result?.places,c,alternative?shown:new Set());
   conversation.places=found;
   if(found.length){
    msg.textContent=tr?`${c} şehir merkezi çevresinden harita kayıtları. Belirli bir başlangıç noktasına yakınlık, adresin güncelliği, açılış saatleri ve fiyatlar doğrulanmadı.`:`Map-listed options around central ${c}. Proximity to your specific starting point, current addresses, opening hours and prices are not verified.`;
-   found.forEach(p=>addResult(p,c,category));
+   found.forEach(p=>{addResult(p,c,category);shown.add(p.name.trim().normalize('NFKC').toLocaleLowerCase());});
+   brGroundedShown.set(shownKey,shown);
    // Keep only the short list of map names as follow-up context; no address or personal details.
    brLastAskAnswer=`Mapped ${category} in ${c}: `+found.map(p=>p.name).join('; ').slice(0,400);
   }else{
-   msg.textContent=tr?`${c} için kullanılabilir harita kaydı bulunamadı. Tahmini mekân adı vermiyorum.`:`No usable map records returned for ${c}. I won't invent a place name.`;
+   msg.textContent=alternative?(tr?`${c} için mevcut harita sonuçlarında daha önce gösterilmeyen bir mekân bulunamadı.`:`No additional unseen places in the available map results for ${c}.`):(tr?`${c} için kullanılabilir harita kaydı bulunamadı. Tahmini mekân adı vermiyorum.`:`No usable map records returned for ${c}. I won't invent a place name.`);
    showChatMapFallback(c,category,query);
   }
  }catch(e){msg.textContent=tr?'Harita servisine ulaşılamadı; tahmini mekân önermiyorum.':'Map lookup unavailable; I won’t invent a place.';showChatMapFallback(c,category,query);}
@@ -3898,7 +3913,7 @@ async function search(query){
 function brResetChat(){
  if(chatSearchBusy){bubble(language()==='tr'?'Yeni sohbet için mevcut aramanın bitmesini bekle.':'Please wait for the current search to finish before starting a new chat.');return false;}
  Object.assign(conversation,{category:null,city:null,places:[],preference:null,lastItinerary:null,planPlaces:[],planCity:null});
- brRejectedAskCities.clear();brLastAskAnswer='';lastResults=[];lastCity='';brActivePromptGroup=0;
+ brRejectedAskCities.clear();brGroundedShown.clear();brLastAskAnswer='';lastResults=[];lastCity='';brActivePromptGroup=0;
  input.value='';feed.replaceChildren();renderWelcome();
  return true;
 }
