@@ -323,6 +323,15 @@ footer strong { color:inherit; }
 #v12ChildAges label{display:block;font-weight:600;font-size:13px;margin-bottom:5px}
 #v12ChildAges select{width:100%;padding:10px;border:1px solid #c8d8cc;border-radius:9px;background:white}
 </style>
+
+<style id="br-gold-v2-nav-contrast">
+#app > header.topbar .nav > a,
+#app > header.topbar .nav > #saveTop { color:#174f46; font-weight:600; }
+#app > header.topbar .nav > a:hover,
+#app > header.topbar .nav > a:focus-visible { color:#12392f; text-decoration:underline; text-underline-offset:4px; }
+#app > header.topbar .nav > #saveTop:hover,
+#app > header.topbar .nav > #saveTop:focus-visible { color:#12392f; }
+</style>
 </head>
 <body>
 <div id="app">
@@ -2484,7 +2493,8 @@ async function bareroamDirectOSM(city,category,override=null) {
     'https://overpass.kumi.systems/api/interpreter'
   ];
   let lastError;
-  for(const endpoint of endpoints) {
+  if(override?.onlyWorker&&!BAREROAM_MAP_API)throw new Error('Map Worker unavailable');
+  for(const endpoint of (override?.onlyWorker?endpoints.slice(0,1):endpoints)) {
     try {
       // A GET request avoids the browser preflight associated with POST from local HTML.
       const url=endpoint+'?data='+encodeURIComponent(query);
@@ -2555,7 +2565,7 @@ async function findRealPlaces() {
 
 
 // Public bridge: Ask Bareroam awaits the same search used by Food & Dining.
-window.bareroamAssistantFindPlaces=async function(city,category){
+window.bareroamAssistantFindPlaces=async function(city,category,options={}){
   // V7.5: use the same primary /places API as the working Explore panel.
   if(!cityCentres[city] || !placeCategories[category])
     return {places:[],error:'Unsupported destination or category: '+city+' / '+category};
@@ -2578,9 +2588,18 @@ window.bareroamAssistantFindPlaces=async function(city,category){
   try {
     const saved=JSON.parse(localStorage.getItem(placeCacheKey(city,category,''))||'null');
     const places=convert(saved?.elements);
-    if(places.length)return {places,source:'Explore map cache'};
+    if(places.length&&(!options.singleRequest||(Number.isFinite(saved?.savedAt)&&Date.now()-saved.savedAt<30*60*1000)))return {places,source:'Explore map cache'};
   }catch(e){}
   let elements=[];
+  // Bounded Ask lookup: one existing map Worker call, no automatic external fallback.
+  if(options.singleRequest){
+    try{
+      elements=await bareroamDirectOSM(city,category,{onlyWorker:true});
+      const places=convert(elements);
+      if(places.length){try{localStorage.setItem(cacheKey,JSON.stringify({savedAt:Date.now(),places}));}catch(e){}}
+      return {places,source:'map Worker',error:places.length?'':'No named places returned'};
+    }catch(e){return {places:[],error:'Map Worker unavailable'};}
+  }
   // Critical repair: the assistant previously skipped the primary service.
   try {
     elements=await bareroamFetchWithTimeout(
@@ -3501,9 +3520,9 @@ function coord(c){const v=$('destination')?.value;const sel=$('explorerDestinati
 function show(){panel.classList.add('br-open');launch.hidden=true;panel.style.display='flex';panel.setAttribute('aria-hidden','false');launch.setAttribute('aria-expanded','true');if(!started){started=true}renderWelcome();$('br-chat-note').textContent=L()[9];const focusTarget=window.matchMedia('(max-width:650px), (pointer:coarse)').matches?$('br-chat-close'):input;focusTarget.focus({preventScroll:true})}
 function hide(){panel.classList.remove('br-open');launch.hidden=false;panel.style.display='none';panel.setAttribute('aria-hidden','true');launch.setAttribute('aria-expanded','false');launch.focus({preventScroll:true})}
 function mapLink(p,mode,origin){const params={api:'1',destination:p.lat+','+p.lon,travelmode:mode};if(origin)params.origin=origin;return 'https://www.google.com/maps/dir/?'+new URLSearchParams(params).toString()}
-function routeFromChat(p,mode){
+function routeFromChat(p,mode,originCity=city()){
  const lang=$('br-language')?.value||document.documentElement.lang||'en';const tr=lang.toLowerCase().startsWith('tr');
- const c=city();const cityOrigin=c.includes(',')?c:c+' city centre';
+ const c=originCity;const cityOrigin=c.includes(',')?c:c+' city centre';
  const layer=document.createElement('div');layer.style.cssText='position:fixed;inset:0;background:#102f29a8;z-index:2147483600;display:grid;place-items:center;padding:16px';
  const dialog=document.createElement('div');dialog.style.cssText='background:#fffefa;color:#174f46;border-radius:18px;padding:22px;width:min(440px,100%);box-sizing:border-box;box-shadow:0 18px 60px #0004';
  const heading=document.createElement('h3');heading.textContent=tr?'Başlangıç noktanız':'Choose your starting point';heading.style.margin='0 0 12px';
@@ -3527,9 +3546,9 @@ const name=document.createElement('strong');name.textContent=p.name;const detail
 const acts=document.createElement('div');acts.className='br-place-actions';
 const save=document.createElement('button');save.type='button';save.textContent=w[5];
 save.addEventListener('click',()=>{if(typeof window.bareroamAssistantSavePlace!=='function'){bubble('Saving is temporarily unavailable.');return}const saved=window.bareroamAssistantSavePlace({...p,city:c,category:cat,area:'',categoryLabel:cat,mapUrl:'https://www.openstreetmap.org/?mlat='+p.lat+'&mlon='+p.lon});save.textContent=saved?w[6]:w[5]});
-const walk=document.createElement('button');walk.type='button';walk.textContent='🚶 '+w[7];walk.addEventListener('click',()=>routeFromChat(p,'walking'));
-const drive=document.createElement('button');drive.type='button';drive.textContent='🚗 '+w[7];drive.addEventListener('click',()=>routeFromChat(p,'driving'));
-const transit=document.createElement('button');transit.type='button';transit.textContent='🚌 '+w[7];transit.addEventListener('click',()=>routeFromChat(p,'transit'));
+const walk=document.createElement('button');walk.type='button';walk.textContent='🚶 '+w[7];walk.addEventListener('click',()=>routeFromChat(p,'walking',c));
+const drive=document.createElement('button');drive.type='button';drive.textContent='🚗 '+w[7];drive.addEventListener('click',()=>routeFromChat(p,'driving',c));
+const transit=document.createElement('button');transit.type='button';transit.textContent='🚌 '+w[7];transit.addEventListener('click',()=>routeFromChat(p,'transit',c));
 acts.append(save,walk,drive,transit);card.append(name,detail,acts);feed.append(card)}
 function showChatMapFallback(c,category,query){
  const tr=language()==='tr';
@@ -3669,7 +3688,7 @@ function brAskCityDecision(query){
  }
  const rejected=[...new Set(hits.filter(h=>h.negative).map(h=>h.city))];
  const positive=[...new Set(hits.filter(h=>!h.negative&&!rejected.includes(h.city)).map(h=>h.city))];
- return {rejected,explicit:positive.length===1?positive[0]:null};
+ return {rejected,positive,explicit:positive.length===1?positive[0]:null};
 }
 function brExplicitAskCity(query){return brAskCityDecision(query).explicit;}
 const brRejectedAskCities=new Set();
@@ -3718,7 +3737,7 @@ async function askTravelCompanion(payload, waiting){
    if(!response.ok)throw new Error('HTTP '+response.status);
    const data = await response.json();
    if(typeof data?.answer!=='string'||!data.answer.trim())throw new Error('Empty or invalid answer');
-   message.textContent = data.answer;
+   message.textContent = data.answer + (tr?'\n\nAI rehberliği: Mekân bilgileri bağımsız olarak doğrulanmadı.':'\n\nAI guidance: place details have not been independently verified.');
    brLastAskAnswer=data.answer;
  }catch(error){
    message.textContent = controller.signal.aborted
@@ -3738,6 +3757,54 @@ async function askTravelCompanion(payload, waiting){
  }
 }
 
+// Map-backed suggestions for common category requests, including conversational follow-ups.
+function brGroundedPlaceCategory(query){
+ const q=String(query).trim();
+ if(!q||q.startsWith('__'))return null;
+ const patterns=[['museums',/museum|müze|museo|musée|museen/iu],['cafes',/\bcaf[eé]s?\b|kahve|kafe|kaffee|caffè/iu],['dining',/restaurant|restoran|ristorant/iu],['parks',/\bparks?\b|parklar|bahçe|jardin|parco/iu]];
+ const matches=patterns.filter(([,re])=>re.test(q));
+ if(matches.length!==1)return null;
+ // General explanations, current conditions and logistical questions still use the existing AI flow.
+ if(/^(?:why|how much|how long|how many|when|what time|what is|what are|neden|ne zaman|kaç|ne kadar)/iu.test(q))return null;
+ const request=/\b(?:find|show|search|list|locate|recommend|suggest|where|nearby|near|closest|nearest|which|any|looking for|is there|are there|can you|could you|best)\b|öner|tavsiye|yakın|nerede|bul|var mı|hangisi|hangi|göster|ara\b/iu;
+ const categoryOnly=/^(?:museums?|müzeler|müze|museos?|musées?|museen|caf[eé]s?|kafeler|kafe|restaurants?|restoranlar|restoran|parks?|parklar)\b/iu;
+ return request.test(q)||categoryOnly.test(q)?matches[0][0]:null;
+}
+function brMapGroundedResults(places,c){
+ const centre=cityCentres[c];if(!centre||!Array.isArray(places))return [];
+ const seen=new Set();return places.filter(p=>{
+  if(!p||typeof p.name!=='string'||!p.name.trim()||/^unnamed\b/i.test(p.name)||p.lat==null||p.lon==null)return false;
+  const lat=Number(p.lat),lon=Number(p.lon);if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180)return false;
+  const dy=(lat-centre.lat)*111,dx=(lon-centre.lon)*111*Math.cos(centre.lat*Math.PI/180);
+  if(Math.hypot(dx,dy)>5)return false;
+  const key=p.name.trim().toLocaleLowerCase()+'|'+lat.toFixed(4)+'|'+lon.toFixed(4);if(seen.has(key))return false;seen.add(key);return true;
+ }).slice(0,8);
+}
+async function brGroundedPlaceSearch(query,category){
+ const tr=language()==='tr', decision=brAskCityDecision(query);
+ if(decision.positive.length>1){bubble(tr?'Bir şehir seçersen o şehirdeki harita kayıtlarını gösterebilirim.':'Choose one city and I can show mapped places there.');return;}
+ const active=brApplyAskCity(query,conversation.lastItinerary,city());const c=active.city;
+ if(!c||!cityCentres[c]){bubble(tr?'Harita araması için desteklenen bir şehir belirt.':'Please specify a supported city for the map search.');return;}
+ if(chatSearchBusy){bubble(tr?'Mevcut aramanın bitmesini bekle.':'Please wait for the current search to finish.');return;}
+ chatSearchBusy=true;const send=$('br-chat-send');send.disabled=true;
+ conversation.city=c;conversation.category=category;conversation.places=[];brLastAskAnswer='';
+ const msg=bubble(tr?'Harita kayıtları aranıyor…':'Looking up mapped places…');
+ try{
+  const result=await window.bareroamAssistantFindPlaces?.(c,category,{singleRequest:true});
+  const found=brMapGroundedResults(result?.places,c);
+  conversation.places=found;
+  if(found.length){
+   msg.textContent=tr?`${c} şehir merkezi çevresinden harita kayıtları. Belirli bir başlangıç noktasına yakınlık, adresin güncelliği, açılış saatleri ve fiyatlar doğrulanmadı.`:`Map-listed options around central ${c}. Proximity to your specific starting point, current addresses, opening hours and prices are not verified.`;
+   found.forEach(p=>addResult(p,c,category));
+   // Keep only the short list of map names as follow-up context; no address or personal details.
+   brLastAskAnswer=`Mapped ${category} in ${c}: `+found.map(p=>p.name).join('; ').slice(0,400);
+  }else{
+   msg.textContent=tr?`${c} için kullanılabilir harita kaydı bulunamadı. Tahmini mekân adı vermiyorum.`:`No usable map records returned for ${c}. I won't invent a place name.`;
+   showChatMapFallback(c,category,query);
+  }
+ }catch(e){msg.textContent=tr?'Harita servisine ulaşılamadı; tahmini mekân önermiyorum.':'Map lookup unavailable; I won’t invent a place.';showChatMapFallback(c,category,query);}
+ finally{send.disabled=false;chatSearchBusy=false;feed.scrollTop=feed.scrollHeight;}
+}
 async function search(query){
  const w=L(),lang=language(),q=query.toLocaleLowerCase().trim();
  // V7: explicit, limited conversational edits to the last itinerary.
@@ -3760,6 +3827,8 @@ async function search(query){
    await brBuildItinerary(next);return;
  }
  const itinerary=brPlanIntent(query);if(itinerary){await brBuildItinerary(itinerary);return;}
+ const groundedCategory=brGroundedPlaceCategory(query);
+ if(groundedCategory){await brGroundedPlaceSearch(query,groundedCategory);return;}
  const isStructuredPlaceRequest = /^(?:find|show|search|list|locate|where are|caf[eé]s?|restaurants?|museums?|parks?|shops?|hotels?|pharmacies?|kafeler|restoranlar|müzeler|parklar)\b/i.test(query.trim());
  if(!isStructuredPlaceRequest && !q.startsWith('__')){
    const previous = conversation.lastItinerary;
